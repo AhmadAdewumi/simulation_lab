@@ -22,7 +22,7 @@ public:
       throw std::length_error("Device buffer size overflow");
     }
 
-    CUDA_CHECK(cudaMalloc(reinterpret_cast<void **>(data_), count * sizeof(T)));
+    CUDA_CHECK(cudaMalloc(reinterpret_cast<void **>(&data_), count * sizeof(T)));
   }
 
   ~DeviceBuffer() {
