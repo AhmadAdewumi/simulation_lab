@@ -43,7 +43,7 @@ __global__ void gravity_kernel(const double *x, const double *y,
     const double dz = z[j] - zi;
 
     const double distance_squared =
-        dx * dx + dy * dy * dz * dz + epsilon_squared;
+        dx * dx + dy * dy + dz * dz + epsilon_squared;
 
     const double inverse_distance_cubed =
         1.0 / (distance_squared * std::sqrt(distance_squared));
