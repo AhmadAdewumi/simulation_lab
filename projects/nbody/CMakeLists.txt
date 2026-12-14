@@ -64,3 +64,20 @@ if(BUILD_TESTING)
         )
     endif()
 endif()
+
+if(BUILD_TESTING AND SIMULATION_LAB_ENABLE_CUDA)
+    add_executable(nbody_cuda_tests
+        tests/cuda/test_gravity_cuda.cpp
+    )
+
+    target_link_libraries(nbody_cuda_tests
+        PRIVATE
+            nbody_core
+            CUDA::cudart
+    )
+
+    add_test(
+        NAME nbody_cuda_gravity_correctness
+        COMMAND nbody_cuda_tests
+    )
+endif()
