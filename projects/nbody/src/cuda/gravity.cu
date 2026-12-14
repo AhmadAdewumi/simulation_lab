@@ -28,6 +28,10 @@ __global__ void gravity_kernel(const double *x, const double *y,
   const double yi = y[i];
   const double zi = z[i];
 
+  double acceleration_x = 0.0;
+  double acceleration_y = 0.0;
+  double acceleration_z = 0.0;
+
   for (std::size_t j{0}; j < particle_count; ++j) {
     if (i == j) {
       continue;
@@ -37,10 +41,6 @@ __global__ void gravity_kernel(const double *x, const double *y,
     const double dx = x[j] - xi;
     const double dy = y[j] - yi;
     const double dz = z[j] - zi;
-
-    double acceleration_x = 0.0;
-    double acceleration_y = 0.0;
-    double acceleration_z = 0.0;
 
     const double distance_squared =
         dx * dx + dy * dy * dz * dz + epsilon_squared;
@@ -56,12 +56,16 @@ __global__ void gravity_kernel(const double *x, const double *y,
     acceleration_y += dy * scale;
     acceleration_z += dz * scale;
   }
+
+  ax[i] = acceleration_x;
+  ay[i] = acceleration_y;
+  az[i] = acceleration_z;
 }
 } // namespace
 
 std::vector<Vec3>
 compute_accelerations_cuda(const std::vector<Particle> &particles,
-                           SimulationConfig &config) {
+                           const SimulationConfig &config) {
   validate_config(config);
   for (const Particle &particle : particles) {
     validate_particle(particle);
@@ -99,17 +103,14 @@ compute_accelerations_cuda(const std::vector<Particle> &particles,
   cuda::DeviceBuffer<double> d_ay(n);
   cuda::DeviceBuffer<double> d_az(n);
 
-  unsigned long double_size = sizeof(double);
+  const std::size_t bytes = n * sizeof(double);
 
   // copy data from host to device
+  CUDA_CHECK(cudaMemcpy(d_x.get(), x.data(), bytes, cudaMemcpyHostToDevice));
+  CUDA_CHECK(cudaMemcpy(d_y.get(), y.data(), bytes, cudaMemcpyHostToDevice));
+  CUDA_CHECK(cudaMemcpy(d_z.get(), z.data(), bytes, cudaMemcpyHostToDevice));
   CUDA_CHECK(
-      cudaMemcpy(d_x.get(), x.data(), double_size, cudaMemcpyDeviceToHost));
-  CUDA_CHECK(
-      cudaMemcpy(d_y.get(), y.data(), double_size, cudaMemcpyDeviceToHost));
-  CUDA_CHECK(
-      cudaMemcpy(d_z.get(), z.data(), double_size, cudaMemcpyDeviceToHost));
-  CUDA_CHECK(cudaMemcpy(d_mass.get(), mass.data(), double_size,
-                        cudaMemcpyDeviceToHost));
+      cudaMemcpy(d_mass.get(), mass.data(), bytes, cudaMemcpyHostToDevice));
 
   constexpr unsigned int threads_per_block = 256;
   const unsigned int blocks = ((n + threads_per_block - 1) / threads_per_block);
@@ -119,6 +120,12 @@ compute_accelerations_cuda(const std::vector<Particle> &particles,
   gravity_kernel<<<blocks, threads_per_block>>>(
       d_x.get(), d_y.get(), d_z.get(), d_mass.get(), d_ax.get(), d_ay.get(),
       d_az.get(), n, config.gravitational_constant, epsilon_squared);
+
+  // checks errors associated with jernel launch such as invalid launch config
+  CUDA_CHECK(cudaGetLastError());
+  // wait for the gpu to finish executing the kernel and reports execution
+  // errors
+  CUDA_CHECK(cudaDeviceSynchronize());
 
   // copy from device to host back
   std::vector<double> ax(n);
