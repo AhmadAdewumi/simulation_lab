@@ -1,0 +1,27 @@
+
+# Build outputs
+/build/
+/cmake-build-*/
+
+# Compiled binaries and objects
+*.o
+*.obj
+*.a
+*.so
+*.dll
+*.exe
+
+# IDE/editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Simulation output
+*.snapshot
+*.dump
+*.log
