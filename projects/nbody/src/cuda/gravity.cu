@@ -1,0 +1,149 @@
+
+#include "../../include/nbody/gravity.hpp"
+#include "../../include/nbody/validation.hpp"
+
+#include "../../include/nbody/cuda/cuda_check.cuh"
+#include "../../include/nbody/cuda/device_buffer.cuh"
+
+#include <cmath>
+#include <cstddef>
+#include <driver_types.h>
+#include <stdexcept>
+#include <vector>
+namespace nbody {
+namespace {
+__global__ void gravity_kernel(const double *x, const double *y,
+                               const double *z, const double *mass, double *ax,
+                               double *ay, double *az,
+                               std::size_t particle_count,
+                               double gravitational_constant,
+                               double epsilon_squared) {
+
+  std::size_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= particle_count) {
+    return;
+  }
+
+  const double xi = x[i];
+  const double yi = y[i];
+  const double zi = z[i];
+
+  for (std::size_t j{0}; j < particle_count; ++j) {
+    if (i == j) {
+      continue;
+    }
+
+    // calc displacement vector
+    const double dx = x[j] - xi;
+    const double dy = y[j] - yi;
+    const double dz = z[j] - zi;
+
+    double acceleration_x = 0.0;
+    double acceleration_y = 0.0;
+    double acceleration_z = 0.0;
+
+    const double distance_squared =
+        dx * dx + dy * dy * dz * dz + epsilon_squared;
+
+    const double inverse_distance_cubed =
+        1.0 / (distance_squared * std::sqrt(distance_squared));
+
+    // calc gravitational contribution
+    const double scale =
+        gravitational_constant * mass[j] * inverse_distance_cubed;
+
+    acceleration_x += dx * scale;
+    acceleration_y += dy * scale;
+    acceleration_z += dz * scale;
+  }
+}
+} // namespace
+
+std::vector<Vec3>
+compute_accelerations_cuda(const std::vector<Particle> &particles,
+                           SimulationConfig &config) {
+  validate_config(config);
+  for (const Particle &particle : particles) {
+    validate_particle(particle);
+  }
+
+  const std::size_t n = particles.size();
+  if (n == 0) {
+    return {};
+  }
+
+  // Host Side SoA-Structure of Array representation
+  std::vector<double> x(n);
+  std::vector<double> y(n);
+  std::vector<double> z(n);
+  std::vector<double> mass(n);
+  /*
+   * in out cpu implementation, we use Array of Structures, where each ach
+   * Particle contains its position, velocity, acceleration and mass, so we have
+   * to transform to SoA for CUDA impl
+   */
+  for (std::size_t i{0}; i < n; ++i) {
+    x[i] = particles[i].position.x;
+    y[i] = particles[i].position.y;
+    z[i] = particles[i].position.z;
+    mass[i] = particles[i].mass;
+  }
+
+  // allocate gpu memory
+  cuda::DeviceBuffer<double> d_x(n);
+  cuda::DeviceBuffer<double> d_y(n);
+  cuda::DeviceBuffer<double> d_z(n);
+  cuda::DeviceBuffer<double> d_mass(n);
+
+  cuda::DeviceBuffer<double> d_ax(n);
+  cuda::DeviceBuffer<double> d_ay(n);
+  cuda::DeviceBuffer<double> d_az(n);
+
+  unsigned long double_size = sizeof(double);
+
+  // copy data from host to device
+  CUDA_CHECK(
+      cudaMemcpy(d_x.get(), x.data(), double_size, cudaMemcpyDeviceToHost));
+  CUDA_CHECK(
+      cudaMemcpy(d_y.get(), y.data(), double_size, cudaMemcpyDeviceToHost));
+  CUDA_CHECK(
+      cudaMemcpy(d_z.get(), z.data(), double_size, cudaMemcpyDeviceToHost));
+  CUDA_CHECK(cudaMemcpy(d_mass.get(), mass.data(), double_size,
+                        cudaMemcpyDeviceToHost));
+
+  constexpr unsigned int threads_per_block = 256;
+  const unsigned int blocks = ((n + threads_per_block - 1) / threads_per_block);
+  const double epsilon_squared =
+      config.softening_length * config.softening_length;
+
+  gravity_kernel<<<blocks, threads_per_block>>>(
+      d_x.get(), d_y.get(), d_z.get(), d_mass.get(), d_ax.get(), d_ay.get(),
+      d_az.get(), n, config.gravitational_constant, epsilon_squared);
+
+  // copy from device to host back
+  std::vector<double> ax(n);
+  std::vector<double> ay(n);
+  std::vector<double> az(n);
+
+  CUDA_CHECK(cudaMemcpy(ax.data(), d_ax.get(), n * sizeof(double),
+                        cudaMemcpyDeviceToHost));
+
+  CUDA_CHECK(cudaMemcpy(ay.data(), d_ay.get(), n * sizeof(double),
+                        cudaMemcpyDeviceToHost));
+
+  CUDA_CHECK(cudaMemcpy(az.data(), d_az.get(), n * sizeof(double),
+                        cudaMemcpyDeviceToHost));
+
+  // reconstruct vec3
+  std::vector<Vec3> accelerations(n);
+  for (std::size_t i{0}; i < n; ++i) {
+    accelerations[i] = Vec3{ax[i], ay[i], az[i]};
+    if (!accelerations[i].is_finite()) {
+      throw std::overflow_error(
+          "[CUDA] This gravitational acceleration is not finite");
+    }
+  }
+
+  return accelerations;
+}
+} // namespace nbody

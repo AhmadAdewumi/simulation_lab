@@ -12,6 +12,25 @@ target_include_directories(nbody_core
         ${CMAKE_CURRENT_SOURCE_DIR}/include
 )
 
+
+if(SIMULATION_LAB_ENABLE_CUDA)
+    target_sources(nbody_core
+        PRIVATE
+            src/cuda/gravity.cu
+    )
+
+    target_link_libraries(nbody_core
+        PRIVATE
+            CUDA::cudart
+    )
+
+    set_target_properties(nbody_core PROPERTIES
+        CUDA_STANDARD 17
+        CUDA_STANDARD_REQUIRED ON
+    )
+endif()
+
+
 add_executable(nbody_sim
     src/main.cpp
 )
