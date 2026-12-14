@@ -7,6 +7,6 @@
 namespace nbody{
 
     std::vector<Vec3> compute_accelerations_cuda(
-        const std::vector<Particle>& particles, SimulationConfig& config
+        const std::vector<Particle>& particles, const SimulationConfig& config
     );
 }
