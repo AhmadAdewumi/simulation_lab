@@ -21,10 +21,11 @@ public:
     if (count > std::numeric_limits<std::size_t>::max() / sizeof(T)) {
       throw std::length_error("Device buffer size overflow");
     }
-    count_ = count;
     
     CUDA_CHECK(
         cudaMalloc(reinterpret_cast<void **>(&data_), count * sizeof(T)));
+    count_ = count;
+
   }
 
   ~DeviceBuffer() {
@@ -40,7 +41,7 @@ public:
       : data_(std::exchange(other.data_, nullptr)),
         count_(std::exchange(other.count_, 0)) {}
 
-  DeviceBuffer operator=(DeviceBuffer &&other) {
+  DeviceBuffer& operator=(DeviceBuffer &&other) {
     if (this != &other) {
       if (data_ != nullptr) {
         cudaFree(data_);
