@@ -163,7 +163,7 @@ struct GpuSimulation::Impl {
     const double epsilon_squared =
         config.softening_length * config.softening_length;
 
-    cuda::detail::launch_gravity_kernel(
+    cuda::detail::launch_gravity_kernel_tiled(
         d_x.get(), d_y.get(), d_z.get(), d_mass.get(), d_ax.get(), d_ay.get(),
         d_az.get(), particle_count, config.gravitational_constant,
         epsilon_squared, nullptr);
@@ -207,7 +207,7 @@ struct GpuSimulation::Impl {
     CUDA_CHECK(cudaGetLastError());
 
     // calc new acceleration
-    cuda::detail::launch_gravity_kernel(
+    cuda::detail::launch_gravity_kernel_tiled(
         d_x.get(), d_y.get(), d_z.get(), d_mass.get(), d_next_ax.get(),
         d_next_ay.get(), d_next_az.get(), particle_count,
         simulation_config.gravitational_constant,
