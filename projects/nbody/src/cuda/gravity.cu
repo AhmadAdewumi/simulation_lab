@@ -20,13 +20,13 @@ constexpr int GRAVITY_TILE_SIZE = 256;
 
 namespace nbody {
 
-// forward declaration for the tiled kernel
-template <int BLOCK_SIZE>
-__global__ void
-gravity_tiled_kernel(const double *x, const double *y, const double *z,
-                     const double *mass, double *ax, double *ay, double *az,
-                     std::size_t particle_count, double gravitational_constant,
-                     double epsilon_squared);
+// // forward declaration for the tiled kernel
+// template <int BLOCK_SIZE>
+// __global__ void
+// gravity_tiled_kernel(const double *x, const double *y, const double *z,
+//                      const double *mass, double *ax, double *ay, double *az,
+//                      std::size_t particle_count, double
+//                      gravitational_constant, double epsilon_squared);
 
 namespace {
 constexpr unsigned int THREADS_PER_BLOCK = 256;
@@ -110,6 +110,119 @@ void launch_gravity_kernel(const double *x, const double *y, const double *z,
                              gravitational_constant, epsilon_squared);
 
   CUDA_CHECK(cudaGetLastError());
+}
+
+template <int BLOCK_SIZE>
+__global__ void
+gravity_tiled_kernel(const double *x, const double *y, const double *z,
+                     const double *mass, double *ax, double *ay, double *az,
+                     std::size_t particle_count, double gravitational_constant,
+                     double epsilon_squared) {
+  // shared memory to store a tile of the source particle data
+  __shared__ double shared_x[BLOCK_SIZE];
+  __shared__ double shared_y[BLOCK_SIZE];
+  __shared__ double shared_z[BLOCK_SIZE];
+  __shared__ double shared_mass[BLOCK_SIZE];
+
+  const unsigned int local_id = threadIdx.x;
+
+  const std::size_t target_id =
+      static_cast<std::size_t>(blockIdx.x) * BLOCK_SIZE + threadIdx.x;
+  /*
+   * in the final block, a thread might be an inactive target, coz mostly we
+   * launch more threads than needed, adn we cant return early coz all the
+   * launched threads must rech the barrier synchronization, to avoid undefined
+   * behaviour or hang where they wait for the remainig threads
+   */
+  const bool active_target = target_id < particle_count;
+
+  double acceleration_x = 0.0;
+  double acceleration_y = 0.0;
+  double acceleration_z = 0.0;
+
+  // accumulate gravitational contributions from all source particles
+  double target_x = 0.0;
+  double target_y = 0.0;
+  double target_z = 0.0;
+
+  // caching the  target values locally for reuse
+  if (active_target) {
+    target_x = x[target_id];
+    target_y = y[target_id];
+    target_z = z[target_id];
+  }
+
+  // iterate over all source particles in tile
+  for (std::size_t tile_start = 0; tile_start < particle_count;
+       tile_start += BLOCK_SIZE) {
+    const std::size_t source_idx = tile_start + local_id;
+
+    if (source_idx < particle_count) {
+      shared_x[local_id] = x[source_idx];
+      shared_y[local_id] = y[source_idx];
+      shared_z[local_id] = z[source_idx];
+      shared_mass[local_id] = mass[source_idx];
+    }
+
+    __syncthreads();
+
+    // Number of valid source particles in this tile , to remove ambiguity about
+    // which min to call, had to comment the prev impl out
+    const std::size_t remaining = particle_count - tile_start;
+    const unsigned int tile_count = static_cast<unsigned int>(
+        remaining < BLOCK_SIZE ? remaining : BLOCK_SIZE);
+
+    // const unsigned int tile_count = static_cast<unsigned int>(
+    //     min(static_cast<std::size_t>(BLOCK_SIZE), particle_count -
+    //     tile_start));
+
+    if (active_target) {
+      // iterate ovoer every valid source particle
+      // we use tile_count, so that mayube in the final block, we do not read
+      // outside the particle arrays
+      for (unsigned int k = 0; k < tile_count; ++k) {
+        const std::size_t j = tile_start + k;
+
+        if (j == target_id) {
+          continue;
+        }
+
+        const double dx = shared_x[k] - target_x;
+        const double dy = shared_y[k] - target_y;
+        const double dz = shared_z[k] - target_z;
+
+        const double distance_squared =
+            dx * dx + dy * dy + dz * dz + epsilon_squared;
+
+        // coz of correctnes with that of cpu, 1/.. was use there also, to avoid
+        // FLOP isssues,
+
+        // const double inverse_distance = rsqrt(distance_squared);
+
+        const double inverse_distance_cubed =
+            1.0 / (distance_squared * std::sqrt(distance_squared));
+
+        const double scale =
+            gravitational_constant * shared_mass[k] * inverse_distance_cubed;
+
+        acceleration_x += dx * scale;
+        acceleration_y += dy * scale;
+        acceleration_z += dz * scale;
+      }
+    }
+
+    // we do not overwrite shared memory until every thread has
+    // finished reading the current tile, Without this barrier, a fast thread
+    // could start loading the next tile while another thread is still reading
+    // the current tile
+    __syncthreads();
+  }
+
+  if (active_target) {
+    ax[target_id] = acceleration_x;
+    ay[target_id] = acceleration_y;
+    az[target_id] = acceleration_z;
+  }
 }
 
 void launch_gravity_kernel_tiled(const double *x, const double *y,
@@ -242,119 +355,6 @@ compute_accelerations_cuda(const std::vector<Particle> &particles,
   }
 
   return accelerations;
-}
-
-template <int BLOCK_SIZE>
-__global__ void
-gravity_tiled_kernel(const double *x, const double *y, const double *z,
-                     const double *mass, double *ax, double *ay, double *az,
-                     std::size_t particle_count, double gravitational_constant,
-                     double epsilon_squared) {
-  // shared memory to store a tile of the source particle data
-  __shared__ double shared_x[BLOCK_SIZE];
-  __shared__ double shared_y[BLOCK_SIZE];
-  __shared__ double shared_z[BLOCK_SIZE];
-  __shared__ double shared_mass[BLOCK_SIZE];
-
-  const unsigned int local_id = threadIdx.x;
-
-  const std::size_t target_id =
-      static_cast<std::size_t>(blockIdx.x) * BLOCK_SIZE + threadIdx.x;
-  /*
-   * in the final block, a thread might be an inactive target, coz mostly we
-   * launch more threads than needed, adn we cant return early coz all the
-   * launched threads must rech the barrier synchronization, to avoid undefined
-   * behaviour or hang where they wait for the remainig threads
-   */
-  const bool active_target = target_id < particle_count;
-
-  double acceleration_x = 0.0;
-  double acceleration_y = 0.0;
-  double acceleration_z = 0.0;
-
-  // accumulate gravitational contributions from all source particles
-  double target_x = 0.0;
-  double target_y = 0.0;
-  double target_z = 0.0;
-
-  // caching the  target values locally for reuse
-  if (active_target) {
-    target_x = x[target_id];
-    target_y = y[target_id];
-    target_z = z[target_id];
-  }
-
-  // iterate over all source particles in tile
-  for (std::size_t tile_start = 0; tile_start < particle_count;
-       tile_start += BLOCK_SIZE) {
-    const std::size_t source_idx = tile_start + local_id;
-
-    if (source_idx < particle_count) {
-      shared_x[local_id] = x[source_idx];
-      shared_y[local_id] = y[source_idx];
-      shared_z[local_id] = z[source_idx];
-      shared_mass[local_id] = mass[source_idx];
-    }
-
-    __syncthreads();
-
-    // Number of valid source particles in this tile , to remove ambiguity about
-    // which min to call, had to comment the prev impl out
-    const std::size_t remaining = particle_count - tile_start;
-    const unsigned int tile_count = static_cast<unsigned int>(
-        remaining < BLOCK_SIZE ? remaining : BLOCK_SIZE);
-
-    // const unsigned int tile_count = static_cast<unsigned int>(
-    //     min(static_cast<std::size_t>(BLOCK_SIZE), particle_count -
-    //     tile_start));
-
-    if (active_target) {
-      // iterate ovoer every valid source particle
-      // we use tile_count, so that mayube in the final block, we do not read
-      // outside the particle arrays
-      for (unsigned int k = 0; k < tile_count; ++k) {
-        const std::size_t j = tile_start + k;
-
-        if (j == target_id) {
-          continue;
-        }
-
-        const double dx = shared_x[k] - target_x;
-        const double dy = shared_y[k] - target_y;
-        const double dz = shared_z[k] - target_z;
-
-        const double distance_squared =
-            dx * dx + dy * dy + dz * dz + epsilon_squared;
-
-        // coz of correctnes with that of cpu, 1/.. was use there also, to avoid
-        // FLOP isssues, 
-        
-         // const double inverse_distance = rsqrt(distance_squared);    
-
-        const double inverse_distance_cubed =
-            1.0 / (distance_squared * std::sqrt(distance_squared));
-
-        const double scale =
-            gravitational_constant * shared_mass[k] * inverse_distance_cubed;
-
-        acceleration_x += dx * scale;
-        acceleration_y += dy * scale;
-        acceleration_z += dz * scale;
-      }
-    }
-
-    // we do not overwrite shared memory until every thread has
-    // finished reading the current tile, Without this barrier, a fast thread
-    // could start loading the next tile while another thread is still reading
-    // the current tile
-    __syncthreads();
-  }
-
-  if (active_target) {
-    ax[target_id] = acceleration_x;
-    ay[target_id] = acceleration_y;
-    az[target_id] = acceleration_z;
-  }
 }
 
 } // namespace nbody

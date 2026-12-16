@@ -29,6 +29,22 @@ if(SIMULATION_LAB_ENABLE_CUDA)
         CUDA_STANDARD 17
         CUDA_STANDARD_REQUIRED ON
     )
+
+    # GPU benchmark executable
+    add_executable(nbody_benchmark
+        src/cuda/benchmark.cu
+    )
+
+    target_link_libraries(nbody_benchmark
+        PRIVATE
+            nbody_core
+            CUDA::cudart
+    )
+
+    set_target_properties(nbody_benchmark PROPERTIES
+        CUDA_STANDARD 17
+        CUDA_STANDARD_REQUIRED ON
+    )
 endif()
 
 
