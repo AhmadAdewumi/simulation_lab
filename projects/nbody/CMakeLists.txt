@@ -17,6 +17,7 @@ if(SIMULATION_LAB_ENABLE_CUDA)
     target_sources(nbody_core
         PRIVATE
             src/cuda/gravity.cu
+            src/cuda/gpu_simulation.cu
     )
 
     target_link_libraries(nbody_core
@@ -65,7 +66,9 @@ if(BUILD_TESTING)
     endif()
 endif()
 
+
 if(BUILD_TESTING AND SIMULATION_LAB_ENABLE_CUDA)
+
     add_executable(nbody_cuda_tests
         tests/cuda/test_gravity_cuda.cpp
     )
@@ -80,4 +83,20 @@ if(BUILD_TESTING AND SIMULATION_LAB_ENABLE_CUDA)
         NAME nbody_cuda_gravity_correctness
         COMMAND nbody_cuda_tests
     )
+
+    add_executable(nbody_gpu_simulation_tests
+        tests/cuda/test_gpu_simulation.cpp
+    )
+
+    target_link_libraries(nbody_gpu_simulation_tests
+        PRIVATE
+            nbody_core
+            CUDA::cudart
+    )
+
+    add_test(
+        NAME nbody_gpu_simulation_correctness
+        COMMAND nbody_gpu_simulation_tests
+    )
+
 endif()

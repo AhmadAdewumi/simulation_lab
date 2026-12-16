@@ -4,14 +4,19 @@
 
 #include "../../include/nbody/cuda/cuda_check.cuh"
 #include "../../include/nbody/cuda/device_buffer.cuh"
+#include "../../include/nbody/cuda/gravity_kernels.cuh"
 
 #include <cmath>
 #include <cstddef>
+#include <cuda_runtime_api.h>
 #include <driver_types.h>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 namespace nbody {
 namespace {
+constexpr unsigned int THREADS_PER_BLOCK = 256;
+
 __global__ void gravity_kernel(const double *x, const double *y,
                                const double *z, const double *mass, double *ax,
                                double *ay, double *az,
@@ -63,6 +68,37 @@ __global__ void gravity_kernel(const double *x, const double *y,
 }
 } // namespace
 
+namespace cuda::detail {
+
+// keeping simualtion state resident on gpu, the standalone gravity_kernel doe
+// the cpu->gpu->cpu trip
+void launch_gravity_kernel(const double *x, const double *y, const double *z,
+                           const double *mass, double *ax, double *ay,
+                           double *az, std::size_t particle_count,
+                           double gravitational_constant,
+                           double epsilon_squared, cudaStream_t stream) {
+
+  if (particle_count == 0) {
+    return;
+  }
+
+  // ceiling division, so that the remainder can get its additional block, for
+  // the mod, true evaluates to 1 and false to 0
+  const std::size_t block_count = particle_count / THREADS_PER_BLOCK +
+                                  (particle_count % THREADS_PER_BLOCK != 0);
+
+  if (block_count > std::numeric_limits<unsigned int>::max()) {
+    throw std::overflow_error("grid size of launch_gravity_kernel overflows");
+  }
+
+  gravity_kernel<<<static_cast<unsigned int>(block_count), THREADS_PER_BLOCK, 0,
+                   stream>>>(x, y, z, mass, ax, ay, az, particle_count,
+                             gravitational_constant, epsilon_squared);
+
+  CUDA_CHECK(cudaGetLastError());
+}
+} // namespace cuda::detail
+
 std::vector<Vec3>
 compute_accelerations_cuda(const std::vector<Particle> &particles,
                            const SimulationConfig &config) {
@@ -112,17 +148,27 @@ compute_accelerations_cuda(const std::vector<Particle> &particles,
   CUDA_CHECK(
       cudaMemcpy(d_mass.get(), mass.data(), bytes, cudaMemcpyHostToDevice));
 
-  constexpr unsigned int threads_per_block = 256;
-  const unsigned int blocks = ((n + threads_per_block - 1) / threads_per_block);
+  //   constexpr unsigned int threads_per_block = 256;
+  //   const unsigned int blocks = ((n + threads_per_block - 1) /
+  //   threads_per_block); const double epsilon_squared =
+  //       config.softening_length * config.softening_length;
+  //
+  //   gravity_kernel<<<blocks, threads_per_block>>>(
+  //       d_x.get(), d_y.get(), d_z.get(), d_mass.get(), d_ax.get(),
+  //       d_ay.get(), d_az.get(), n, config.gravitational_constant,
+  //       epsilon_squared);
+  //'
   const double epsilon_squared =
       config.softening_length * config.softening_length;
 
-  gravity_kernel<<<blocks, threads_per_block>>>(
+  cuda::detail::launch_gravity_kernel(
       d_x.get(), d_y.get(), d_z.get(), d_mass.get(), d_ax.get(), d_ay.get(),
-      d_az.get(), n, config.gravitational_constant, epsilon_squared);
-
-  // checks errors associated with jernel launch such as invalid launch config
-  CUDA_CHECK(cudaGetLastError());
+      d_az.get(), n, config.gravitational_constant, epsilon_squared, nullptr);
+  
+  // checks errors associated with jernel launch such as invalid launch
+  // config
+  // CUDA_CHECK(cudaGetLastError());
+  
   // wait for the gpu to finish executing the kernel and reports execution
   // errors
   CUDA_CHECK(cudaDeviceSynchronize());
