@@ -25,7 +25,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr int KERNEL_REPETITIONS = 100;
-constexpr int KERNEL_BATCH_REPITITIONS = 5;
+constexpr int KERNEL_BATCH_REPETITIONS = 5;
 constexpr int KERNEL_WARMUP = 10;
 
 struct CpuTiming {
@@ -197,23 +197,32 @@ double measure_kernel(GravityLauncherParam launch, const double *x,
   CUDA_CHECK(cudaEventCreate(&start));
   CUDA_CHECK(cudaEventCreate(&stop));
 
-  CUDA_CHECK(cudaEventRecord(start));
+  std::vector<double> batch_times;
+  batch_times.reserve(KERNEL_BATCH_REPETITIONS);
 
-  for (int i = 0; i < KERNEL_REPETITIONS; ++i) {
-    launch(x, y, z, mass, ax, ay, az, count, gravitational_constant,
-           epsilon_squared, nullptr);
+  for (int batch = 0; batch < KERNEL_BATCH_REPETITIONS; ++batch) {
+
+    CUDA_CHECK(cudaEventRecord(start, nullptr));
+
+    for (int i = 0; i < KERNEL_REPETITIONS; ++i) {
+      launch(x, y, z, mass, ax, ay, az, count, gravitational_constant,
+             epsilon_squared, nullptr);
+    }
+
+    CUDA_CHECK(cudaEventRecord(stop, nullptr));
+    CUDA_CHECK(cudaEventSynchronize(stop));
+
+    float batch_ms = 0.0f;
+    CUDA_CHECK(cudaEventElapsedTime(&batch_ms, start, stop));
+
+    // Store the average time per kernel launch for this batch.
+    batch_times.push_back(static_cast<double>(batch_ms) / KERNEL_REPETITIONS);
   }
-
-  CUDA_CHECK(cudaEventRecord(stop));
-  CUDA_CHECK(cudaEventSynchronize(stop));
-
-  float total_ms = 0.0f;
-  CUDA_CHECK(cudaEventElapsedTime(&total_ms, start, stop));
 
   CUDA_CHECK(cudaEventDestroy(start));
   CUDA_CHECK(cudaEventDestroy(stop));
 
-  return static_cast<double>(total_ms) / KERNEL_REPETITIONS;
+  return median(batch_times);
 }
 
 KernelTiming
@@ -349,7 +358,10 @@ int main(int argc, char **argv) {
     std::cout << "GPU: " << properties.name << '\n';
     std::cout << "Steps per simulation: " << steps << '\n';
     std::cout << "Measurement repetitions: " << repetitions << '\n';
-    std::cout << "Kernel repetitions: " << KERNEL_REPETITIONS << "\n\n";
+    std::cout << "Kernel warmup launches: " << KERNEL_WARMUP << '\n';
+    std::cout << "Kernel launches per batch: " << KERNEL_REPETITIONS << '\n';
+    std::cout << "Kernel measurement batches: " << KERNEL_BATCH_REPETITIONS
+              << "\n\n";
 
     std::ofstream csv(csv_path);
 
@@ -361,14 +373,17 @@ int main(int argc, char **argv) {
            "cpu_construction_ms,cpu_run_ms,cpu_total_ms,"
            "naive_kernel_ms,tiled_kernel_ms,"
            "gpu_construction_ms,gpu_run_ms,gpu_transfer_ms,"
-           "gpu_total_ms,cpu_to_gpu_speedup\n";
+           "gpu_total_ms,"
+           "speedup_excluding_final_transfer,"
+           "end_to_end_speedup\n";
 
     std::cout << std::fixed << std::setprecision(4);
 
     std::cout << std::setw(10) << "N" << std::setw(14) << "CPU total"
               << std::setw(14) << "Naive kernel" << std::setw(14)
               << "Tiled kernel" << std::setw(14) << "GPU run" << std::setw(14)
-              << "GPU total" << std::setw(12) << "Speedup" << '\n';
+              << "GPU total" << std::setw(16) << "No final D2H" << std::setw(12)
+              << "End-to-end" << '\n';
 
     const std::vector<std::size_t> particle_counts{128,  256,  512,
                                                    1024, 2048, 4096};
@@ -386,19 +401,27 @@ int main(int argc, char **argv) {
       const GpuTiming gpu =
           benchmark_gpu(particles, config, steps, repetitions);
 
-      const double speedup = cpu.total_ms() / gpu.total_ms();
+      const double gpu_time_without_final_transfer =
+          gpu.construction_ms + gpu.run_ms;
+
+      const double speedup_excluding_final_transfer =
+          cpu.total_ms() / gpu_time_without_final_transfer;
+
+      const double end_to_end_speedup = cpu.total_ms() / gpu.total_ms();
 
       std::cout << std::setw(10) << count << std::setw(14) << cpu.total_ms()
                 << std::setw(14) << kernels.naive_ms << std::setw(14)
                 << kernels.tiled_ms << std::setw(14) << gpu.run_ms
-                << std::setw(14) << gpu.total_ms() << std::setw(12) << speedup
-                << '\n';
+                << std::setw(14) << gpu.total_ms() << std::setw(16)
+                << speedup_excluding_final_transfer << std::setw(12)
+                << end_to_end_speedup << '\n';
 
       csv << count << ',' << steps << ',' << cpu.construction_ms << ','
           << cpu.run_ms << ',' << cpu.total_ms() << ',' << kernels.naive_ms
           << ',' << kernels.tiled_ms << ',' << gpu.construction_ms << ','
           << gpu.run_ms << ',' << gpu.transfer_ms << ',' << gpu.total_ms()
-          << ',' << speedup << '\n';
+          << ',' << speedup_excluding_final_transfer << ','
+          << end_to_end_speedup << '\n';
     }
 
     std::cout << "\nResults written to: " << csv_path << '\n';
