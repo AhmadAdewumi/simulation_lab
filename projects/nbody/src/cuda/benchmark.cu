@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <driver_types.h>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -24,6 +25,7 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr int KERNEL_REPETITIONS = 100;
+constexpr int KERNEL_BATCH_REPITITIONS = 5;
 constexpr int KERNEL_WARMUP = 10;
 
 struct CpuTiming {
@@ -171,14 +173,15 @@ GpuTiming measure_gpu(const std::vector<nbody::Particle> &initial_particles,
           elapsed_ms(transfer_start, transfer_end)};
 }
 
-double measure_kernel(void (*launch)(const double *, const double *,
-                                     const double *, const double *, double *,
-                                     double *, double *, std::size_t, double,
-                                     double, cudaStream_t),
-                      const double *x, const double *y, const double *z,
-                      const double *mass, double *ax, double *ay, double *az,
-                      std::size_t count, double gravitational_constant,
-                      double epsilon_squared) {
+using GravityLauncherParam = void (*)(const double *, const double *,
+                                      const double *, const double *, double *,
+                                      double *, double *, std::size_t, double,
+                                      double, cudaStream_t);
+
+double measure_kernel(GravityLauncherParam launch, const double *x,
+                      const double *y, const double *z, const double *mass,
+                      double *ax, double *ay, double *az, std::size_t count,
+                      double gravitational_constant, double epsilon_squared) {
 
   // Warm up the kernel before measuring it.
   for (int i = 0; i < KERNEL_WARMUP; ++i) {
